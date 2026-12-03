@@ -16,9 +16,11 @@
 window.__hgv = { ready: false, promise: null, error: null };
 (function () {
   var LIB = 'hgvhours:lib:';
+  // inside the Android app React comes with the app, so it works offline from the first start
+  var inApp = location.hostname === 'appassets.androidplatform.net';
   var DEPS = [
-    { key: 'react-18', url: 'https://unpkg.com/react@18/umd/react.production.min.js' },
-    { key: 'react-dom-18', url: 'https://unpkg.com/react-dom@18/umd/react-dom.production.min.js' }
+    { key: 'react-18', url: inApp ? '/react.production.min.js' : 'https://unpkg.com/react@18/umd/react.production.min.js' },
+    { key: 'react-dom-18', url: inApp ? '/react-dom.production.min.js' : 'https://unpkg.com/react-dom@18/umd/react-dom.production.min.js' }
   ];
   function exec(code) {
     var el = document.createElement('script');
@@ -141,7 +143,7 @@ svg{display:block;vertical-align:middle}
 .px-3{padding-left:0.75rem;padding-right:0.75rem}
 .py-3{padding-top:0.75rem;padding-bottom:0.75rem}
 .pt-3{padding-top:0.75rem}.pb-3{padding-bottom:0.75rem}
-.mb-3{margin-bottom:0.75rem}.mt-3{margin-top:0.75rem}.ml-3{margin-left:0.75rem}
+.mb-3{margin-bottom:0.75rem}.mt-3{margin-top:0.75rem}.ml-3{margin-left:0.75rem}.mx-4{margin-left:1rem;margin-right:1rem}
 .w-3{width:0.75rem}.h-3{height:0.75rem}
 .gap-4{gap:1rem}
 .gap-x-4{column-gap:1rem}
@@ -414,6 +416,9 @@ const storage = {
 /* ------------------------------------------------------------------ */
 /* Constants                                                           */
 /* ------------------------------------------------------------------ */
+/* Inside the Android app the phone itself watches for driving, also with the app
+   closed. On the website this is null and nothing below changes. */
+const NATIVE = (typeof window !== 'undefined' && window.HGVNative) ? window.HGVNative : null;
 const MIN = 60000, HOUR = 3600000, DAY = 24 * HOUR;
 const MPH = 0.44704; // m/s per mph
 const GPS_STOP_CONFIRM_MS = 90 * 1000; // sustained time below the threshold before switching to Other work
@@ -443,6 +448,7 @@ const RULES = {
     wtdWorkTier2: 9 * HOUR,
     wtdBreakTier1: 30 * MIN, // reg 7(2): working time 6-9h
     wtdBreakTier2: 45 * MIN, // reg 7(3): working time over 9h
+    nightWorkMax: 10 * HOUR, // RTWTR reg 9: night work, working time per 24 hours
 };
 const META = {
     driving: { label: 'Driving', short: 'Driving', color: '#F5A623', icon: Truck },
@@ -460,6 +466,8 @@ const STATUS_GRID = ['driving', 'break', 'other_work', 'poa', 'daily_rest', 'wee
 const pad = n => String(n).padStart(2, '0');
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const dateKey = t => { const d = new Date(t); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+/* n calendar days later, same clock time (a day is 23 or 25 hours when the clocks change) */
+function addDays(ms, n) { const d = new Date(ms); d.setDate(d.getDate() + n); return d.getTime(); }
 function fixedWeekStart(ms) {
     const d = new Date(ms);
     const day = (d.getDay() + 6) % 7; // Mon=0..Sun=6
@@ -569,6 +577,8 @@ function editImpact(before, after, editedId, now) {
 /* Undo history: a copy of the last 8 days of the log is kept before every change
    you make, newest first, so any mistake can be put back from Settings. */
 const BACKUP_KEY = STORAGE_PREFIX + 'backups', BACKUP_DAYS = 8, BACKUP_MAX = 15;
+/* What is in storage for each day, so a save only writes the days that changed. */
+const savedDays = {};
 function readBackups() {
     try { return JSON.parse(localStorage.getItem(BACKUP_KEY) || '[]') || []; } catch (e) { return []; }
 }
@@ -994,7 +1004,7 @@ function computeCompliance(rawSegments, now) {
     const weeklyRestOverdue = weeklyRestStartedLate || weeklyRestNotStarted;
     const compOwed = qualifyingWR.filter(w => w.cls === 'reduced').map(w => {
         const weekStart = fixedWeekStart(w.seg._start);
-        return { id: w.seg.id, date: w.seg._start, owedMs: RULES.weeklyRestNormal - w.dur, deadline: weekStart + 4 * 7 * DAY };
+        return { id: w.seg.id, date: w.seg._start, owedMs: RULES.weeklyRestNormal - w.dur, deadline: addDays(weekStart, 28) };
     });
     const sinceWR = lastWeeklyRestEnd !== null && lastWeeklyRestEnd !== void 0 ? lastWeeklyRestEnd : -Infinity;
     const reducedDailyCount = dailyRestClassified.filter(c => c.seg._start >= sinceWR && c.cls === 'reduced').length;
@@ -1020,6 +1030,12 @@ function computeCompliance(rawSegments, now) {
             dutyDays.push(bucket);
             bucket = { segs: [] };
         }
+    }
+    // switched off for 9h+ right now: that shift is over, show fresh figures
+    const tailSeg = bucket.segs[bucket.segs.length - 1];
+    if (tailSeg && tailSeg.end && now - tailSeg._end >= RULES.dailyRestReducedMin) {
+        dutyDays.push(bucket);
+        bucket = { segs: [] };
     }
     dutyDays.push(bucket);
     const sumStatus = (segs, status) => segs.filter(s => s.status === status).reduce((sum, s) => sum + Math.max(0, s._end - s._start), 0);
@@ -1057,7 +1073,7 @@ function computeCompliance(rawSegments, now) {
             firstBreakPart = null;
         }
     }
-    const wkStart = fixedWeekStart(now), wkEnd = wkStart + 7 * DAY, prevWkStart = wkStart - 7 * DAY;
+    const wkStart = fixedWeekStart(now), wkEnd = addDays(wkStart, 7), prevWkStart = addDays(wkStart, -7);
     const overlap = (rs, re, filterFn) => withEnd.filter(filterFn).reduce((sum, s) => sum + Math.max(0, Math.min(s._end, re) - Math.max(s._start, rs)), 0);
     const weekDriving = overlap(wkStart, wkEnd, s => s.status === 'driving');
     const prevWeekDriving = overlap(prevWkStart, wkStart, s => s.status === 'driving');
@@ -1106,6 +1122,26 @@ function computeCompliance(rawSegments, now) {
         }
     }
     const todayWorking = currentDutyDay.driving + currentDutyDay.otherWork;
+    /* RTWTR reg 9 night work: any work between 00:00 and 04:00 (goods vehicles)
+       limits working time to 10 hours in that 24 hours. The law does not say when
+       the 24 hours starts; here it is counted from the start of the shift. Breaks
+       and POA are not working time. */
+    const isWorkSeg = x => x.status === 'driving' || x.status === 'other_work';
+    const inNightTime = (a, b) => {
+        const d = new Date(a);
+        d.setHours(0, 0, 0, 0);
+        for (let t = d.getTime(); t < b; t = addDays(t, 1)) {
+            const four = new Date(t);
+            four.setHours(4, 0, 0, 0);
+            if (a < four.getTime() && b > t)
+                return true;
+        }
+        return false;
+    };
+    const nightWork = !!dutyStart && currentDutyDay.segs.some(x => isWorkSeg(x) && x._end > x._start && inNightTime(x._start, x._end));
+    const nightWorkTime = nightWork ? currentDutyDay.segs.filter(isWorkSeg)
+        .reduce((sum, x) => sum + Math.max(0, Math.min(x._end, dutyStart + DAY) - Math.max(x._start, dutyStart)), 0) : 0;
+    const nightLimitLeft = nightWork ? RULES.nightWorkMax - nightWorkTime : null;
     /* Basis for the reg 7(2)/(3) tiers: time on duty since clock-on, with POA
        taken out but break time left in. Break time does not stop these marks
        moving, so they land on the clock at a fixed point in the shift. */
@@ -1202,7 +1238,7 @@ function computeCompliance(rawSegments, now) {
         tierElapsed, tierLeft1, tierLeft2, tierClockRunning, tierBasisLabel, dutySpan,
         wtdRequiredBreak, qualifyingBreakTotal, wtdBreakShortfall,
         wtTier1At, wtTier2At, breakNeededAt9h, wtdBreakToTake, breakDueNowTotal,
-        nextBooked, gaps, gapTotal, firstGap,
+        nextBooked, gaps, gapTotal, firstGap, nightWork, nightWorkTime, nightLimitLeft,
         onBreak, currentBreakDur, currentBreakCounts, bankedBreak, outstandingTotal,
         breakNeedThis, breakRemaining, breakSatisfied, euBreakDue,
         breakForced, breakClearsTotal, breakExtraForTotal,
@@ -1331,7 +1367,8 @@ function TimeBox({ label, value, onChange, hint, placeholder, onPrevDay, onNextD
                Deleting everything leaves it empty (End: still ongoing). */
             onChange: e => {
                 const d = String(e.target.value).replace(/[^0-9]/g, '');
-                if (d.length < 4 && Number(d || 0) === 0) { onChange(''); return; }
+                const deleting = d.length < String(value || '').replace(/[^0-9]/g, '').length;
+                if (!d || (deleting && Number(d) === 0)) { onChange(''); return; }
                 const f = d.slice(-4).padStart(4, '0');
                 onChange(f.slice(0, 2) + ':' + f.slice(2));
             },
@@ -1379,6 +1416,29 @@ function ConfirmEdit({ pending, onAlt, onConfirm, onCancel }) {
                 "Go back and change it"),
             React.createElement("button", { onClick: onConfirm, className: "w-full py-2.5 rounded-xl text-xs", style: { background: 'transparent', color: '#FF5A5A', border: '1px solid #442' } },
                 "Delete them and save anyway")));
+}
+/* Shown before the phone's own location question: what the location is used for,
+   and that it also works with the app closed. */
+function GpsAsk({ canAsk, onAllow, onSettings, onNotNow }) {
+    return React.createElement("div", { className: "mx-4 mb-3 rounded-2xl p-4", style: { background: '#1B1F24', border: '1px solid #F5A623' } },
+        React.createElement("div", { className: "text-sm font-semibold mb-1", style: { color: '#F5A623' } }, "Turn on driving detection"),
+        React.createElement("p", { className: "text-xs text-[#C7CCD1] leading-relaxed mb-3" },
+            "HGV Hours uses your phone\u2019s location to switch between Other work and Driving by itself \u2014 also when the app is closed or not in use. Your location stays on your phone and is never sent anywhere."),
+        !canAsk && React.createElement("p", { className: "text-xs text-[#8A93A0] mb-3" },
+            "Location is turned off for HGV Hours. Tap Open settings \u2192 Permissions \u2192 Location \u2192 Allow only while using the app."),
+        React.createElement("div", { className: "flex gap-2" },
+            React.createElement("button", { onClick: onNotNow, className: "flex-1 py-2.5 rounded-xl text-sm text-center", style: { background: '#22262C', color: '#8A93A0' } }, "Not now"),
+            React.createElement("button", { onClick: canAsk ? onAllow : onSettings, className: "flex-1 py-2.5 rounded-xl text-sm font-semibold text-center", style: { background: '#F5A623', color: '#14171A' } }, canAsk ? 'Allow location' : 'Open settings')));
+}
+function ImportAsk({ imp, onYes, onNo }) {
+    return React.createElement("div", { className: "fixed inset-0 bg-black/70 flex items-start justify-center z-50 p-4 overflow-y-auto" },
+        React.createElement("div", { className: "w-full max-w-sm rounded-2xl p-5 mt-6", style: { background: '#1B1F24', border: '1px solid #2A2F36' } },
+            React.createElement("h3", { className: "font-semibold mb-2 text-[#ECEEF0]", style: { fontFamily: "'Oswald',sans-serif", fontSize: 20 } }, "Add this backup?"),
+            React.createElement("p", { className: "text-sm text-[#C7CCD1] mb-4 leading-relaxed" },
+                imp.segs.length, " entries, ", fmtDate(imp.from), " \u2013 ", fmtDate(imp.to),
+                ". They are added to the log on this phone \u2014 anything already here stays."),
+            React.createElement("button", { onClick: onYes, className: "w-full py-3 rounded-xl font-semibold text-sm mb-2 text-center", style: { background: '#F5A623', color: '#14171A' } }, "Add them"),
+            React.createElement("button", { onClick: onNo, className: "w-full py-2.5 rounded-xl text-sm text-center", style: { background: '#22262C', color: '#ECEEF0', border: '1px solid #2A2F36' } }, "Cancel")));
 }
 function EditEntryModal({ entry, isNew, onSave, onDelete, onClose }) {
     const [status, setStatus] = useState(entry.status);
@@ -1492,7 +1552,7 @@ function App() {
     const [logOffset, setLogOffset] = useState(0);
     const [loaded, setLoaded] = useState(false);
     const [segments, setSegments] = useState([]);
-    const [settings, setSettings] = useState({ gpsEnabled: true, gpsThresholdMph: 3, compensations: {} });
+    const [settings, setSettings] = useState({ gpsEnabled: true, gpsThresholdMph: 3, compensations: {}, nightLimit: true });
     const [now, setNow] = useState(Date.now());
     const [gpsStatus, setGpsStatus] = useState('idle');
     const [speedKmh, setSpeedKmh] = useState(0);
@@ -1512,7 +1572,11 @@ function App() {
     const resumeMsRef = useRef(0); // continuous time spent back above threshold
     const movingStartRef = useRef(null); // when the current spell of movement began
     const lastSampleTRef = useRef(null);
+    const settingsRef = useRef(settings);
+    const [nativeInfo, setNativeInfo] = useState(null);
+    const [askImport, setAskImport] = useState(null);
     useEffect(() => { segmentsRef.current = segments; }, [segments]);
+    useEffect(() => { settingsRef.current = settings; }, [settings]);
     useEffect(() => { if (!toast)
         return; const t = setTimeout(() => { setToast(''); setUndoSnap(null); }, 8000); return () => clearTimeout(t); }, [toast]);
     /* ---- load from storage ---- */
@@ -1526,6 +1590,7 @@ function App() {
                     try {
                         const r = await storage.get(k, false);
                         if (r === null || r === void 0 ? void 0 : r.value) {
+                            savedDays[k.slice(4)] = r.value;
                             const parsed = JSON.parse(r.value);
                             segs.push(...(parsed.segments || []).map(stripTransient));
                         }
@@ -1534,11 +1599,16 @@ function App() {
                 }
             }
             catch (e) { /* no data yet */ }
-            let s = { gpsEnabled: true, gpsThresholdMph: 3, compensations: {} };
+            let s = { gpsEnabled: true, gpsThresholdMph: 3, compensations: {}, nightLimit: true };
             try {
                 const r = await storage.get('settings', false);
-                if (r === null || r === void 0 ? void 0 : r.value)
-                    s = Object.assign(Object.assign({}, s), JSON.parse(r.value));
+                if (r === null || r === void 0 ? void 0 : r.value) {
+                    const stored = JSON.parse(r.value);
+                    // set up before the night-work setting existed: it stays off, as it was
+                    if (stored.nightLimit === undefined)
+                        stored.nightLimit = false;
+                    s = Object.assign(Object.assign({}, s), stored);
+                }
             }
             catch (e) { /* default */ }
             setSegments(cleanSegments(segs));
@@ -1552,8 +1622,12 @@ function App() {
     async function persistDates(dates, allSegs) {
         for (const d of dates) {
             const daySegs = allSegs.filter(s => dateKey(s.start) === d);
+            const json = JSON.stringify({ segments: daySegs });
+            if (savedDays[d] === json)
+                continue; // unchanged: no need to write it again
             try {
-                await storage.set('day:' + d, JSON.stringify({ segments: daySegs }), false);
+                await storage.set('day:' + d, json, false);
+                savedDays[d] = json;
             }
             catch (e) {
                 setToast('Save failed — will retry');
@@ -1587,6 +1661,7 @@ function App() {
         movingStartRef.current = null;
         segmentsRef.current = next;
         setSegments(next);
+        setNow(Date.now()); // show it straight away, not at the next clock tick
         persistDates(touchedDates, next);
     }
     /* Work out what saving would do, without doing it yet. */
@@ -1618,6 +1693,7 @@ function App() {
         }
         segmentsRef.current = plan.next;
         setSegments(plan.next);
+        setNow(Date.now());
         const touched = new Set();
         plan.before.concat(plan.next).forEach(x => touched.add(dateKey(x.start)));
         persistDates(touched, plan.next);
@@ -1689,8 +1765,8 @@ function App() {
        is needed to cancel it. If the prompt goes unanswered, it resolves itself
        rather than leaving the log stuck. */
     useEffect(() => {
-        if (!loaded)
-            return;
+        if (!loaded || NATIVE)
+            return; // in the Android app the phone does this (see below)
         if (!settings.gpsEnabled) {
             setGpsStatus('off');
             return;
@@ -1747,6 +1823,115 @@ function App() {
         }, err => setGpsStatus(err.code === 1 ? 'denied' : 'error'), { enableHighAccuracy: true, maximumAge: 4000, timeout: 15000 });
         return () => navigator.geolocation.clearWatch(watchId);
     }, [settings.gpsEnabled, settings.gpsThresholdMph, loaded]);
+    /* ---- Android app: driving detection by the phone itself ----
+       The phone notes each switch, with its time, even while the app is closed.
+       Here those switches go into the log, then the phone is told what you are
+       doing now, so it knows what to watch for next. */
+    function applyNativeEvents() {
+        let evs = [];
+        try { evs = JSON.parse(NATIVE.takeEvents() || '[]'); } catch (e) { evs = []; }
+        for (const ev of evs) {
+            const at = Number(ev.at), nowMs = Date.now();
+            if (!(at > 0) || at > nowMs + 5000)
+                continue;
+            const list = segmentsRef.current;
+            const live = list.filter(x => new Date(x.start).getTime() <= at);
+            const cur = live[live.length - 1];
+            if (!cur || cur.status !== ev.from || (cur.end && new Date(cur.end).getTime() <= at))
+                continue; // you were doing something else by then
+            if (list.some(x => { const t = new Date(x.start).getTime(); return t > at && t <= nowMs; }))
+                continue; // anything logged after that moment wins
+            switchStatus(ev.to, 'gps', Math.min(at, nowMs));
+        }
+    }
+    function nativeSync() {
+        if (!NATIVE)
+            return;
+        try {
+            applyNativeEvents();
+            const nowMs = Date.now();
+            const list = segmentsRef.current;
+            const live = list.filter(x => new Date(x.start).getTime() <= nowMs);
+            const cur = live[live.length - 1];
+            const booked = list.filter(x => new Date(x.start).getTime() > nowMs)
+                .sort((a, b) => new Date(a.start) - new Date(b.start))[0];
+            const st = settingsRef.current;
+            NATIVE.setTracking(JSON.stringify({
+                enabled: !!st.gpsEnabled,
+                status: cur && !cur.end ? cur.status : 'off',
+                thresholdMps: Math.max((st.gpsThresholdMph != null ? st.gpsThresholdMph : 3) * MPH, 0.15),
+                until: booked ? new Date(booked.start).getTime() : 0,
+            }));
+            setNativeInfo(JSON.parse(NATIVE.info()));
+        }
+        catch (e) { /* the log itself is unaffected */ }
+    }
+    useEffect(() => {
+        if (!NATIVE || !loaded)
+            return;
+        window.__hgvNativeChanged = nativeSync;
+        window.__hgvNativeFile = text => importBackupText(text);
+        nativeSync();
+        const t = setInterval(nativeSync, 3000);
+        const vis = () => { if (!document.hidden) nativeSync(); };
+        document.addEventListener('visibilitychange', vis);
+        return () => {
+            clearInterval(t);
+            document.removeEventListener('visibilitychange', vis);
+            window.__hgvNativeChanged = null;
+            window.__hgvNativeFile = null;
+        };
+    }, [loaded]);
+    /* Backup file: the whole log in one file, to move it to another phone or
+       from the website into the Android app. Entries are added, never removed. */
+    function importBackupText(text) {
+        let data = null;
+        try { data = JSON.parse(text); } catch (e) { data = null; }
+        const segs = data && data.app === 'hgvhours' && Array.isArray(data.segments)
+            ? data.segments.filter(x => x && x.id && x.start && META[x.status] && !isNaN(new Date(x.start).getTime())).map(stripTransient)
+            : null;
+        if (!segs || !segs.length) {
+            setToast('That file is not an HGV Hours backup');
+            return;
+        }
+        const times = segs.map(x => new Date(x.start).getTime()).sort((a, b) => a - b);
+        setAskImport({ segs, from: times[0], to: times[times.length - 1],
+            compensations: (data.settings && data.settings.compensations) || {},
+            nightLimit: data.settings && typeof data.settings.nightLimit === 'boolean' ? data.settings.nightLimit : null });
+    }
+    function commitImport() {
+        const imp = askImport;
+        setAskImport(null);
+        if (!imp)
+            return;
+        const cur = segmentsRef.current;
+        pushBackup(cur, 'Before adding a backup file');
+        const next = cleanSegments(cur.concat(imp.segs), Date.now());
+        segmentsRef.current = next;
+        setSegments(next);
+        const touched = new Set();
+        cur.concat(next).forEach(x => touched.add(dateKey(x.start)));
+        persistDates(touched, next);
+        const st = settingsRef.current;
+        saveSettings(Object.assign({}, st, { compensations: Object.assign({}, imp.compensations, st.compensations || {}) },
+            imp.nightLimit === null ? {} : { nightLimit: imp.nightLimit }));
+        setToast('Backup added \u2014 ' + imp.segs.length + ' entries');
+    }
+    function pickBackupFile() {
+        if (NATIVE && NATIVE.openFile) {
+            NATIVE.openFile();
+            return;
+        }
+        const inp = document.createElement('input');
+        inp.type = 'file';
+        inp.accept = '.json,application/json,text/plain';
+        inp.onchange = () => {
+            const f = inp.files && inp.files[0];
+            if (f)
+                f.text().then(importBackupText).catch(() => setToast('Could not read that file'));
+        };
+        inp.click();
+    }
     /* ---- derived ---- */
     /* The status on screen is whatever is running right now — an entry booked for
        later must not take over the display before its time. */
@@ -1754,6 +1939,7 @@ function App() {
     const currentSegment = liveSegments.length ? liveSegments[liveSegments.length - 1] : null;
     const currentStatus = currentSegment && !currentSegment.end ? currentSegment.status : 'off';
     const comp = useMemo(() => computeCompliance(segments, now), [segments, now]);
+    useEffect(() => { if (NATIVE && loaded) nativeSync(); }, [currentStatus, settings.gpsEnabled, settings.gpsThresholdMph, loaded]);
     const alerts = useMemo(() => {
         const a = [];
         if (currentStatus === 'driving' && comp.contDriving > RULES.maxContinuousDriving)
@@ -1763,7 +1949,7 @@ function App() {
         /* Once a rest has begun the working day is over — there is no "before you
            finish today" left, so this stops being an instruction and would just
            be nagging about a shift that has already ended. */
-        if (comp.wtdBreakShortfall > 0 && comp.tierElapsed > RULES.wtdMaxWorkWithoutBreak && !comp.onRest)
+        if (comp.wtdBreakShortfall > 0 && comp.tierElapsed > RULES.wtdMaxWorkWithoutBreak && !comp.onRest && currentStatus !== 'off')
             a.push(comp.onBreak
                 ? { level: 'amber', text: `On break \u2014 ${fmtHMS(comp.breakRemaining)} left to satisfy the ${fmtHM(comp.wtdRequiredBreak)} total` }
                 : { level: 'amber', text: `Take ${fmtHM(comp.wtdBreakToTake)} more break before you finish today \u2014 ${fmtHM(comp.wtdRequiredBreak)} total needed, and not at the end of the shift` });
@@ -1790,8 +1976,23 @@ function App() {
             a.push({ level: 'red', text: `Two reduced weekly rests back-to-back — next one must be a full 45h` });
         comp.compOwed.forEach(o => { if (!settings.compensations[o.id] && now > o.deadline)
             a.push({ level: 'red', text: `Rest compensation from ${fmtDate(o.date)} is overdue` }); });
+        if (settings.nightLimit !== false && comp.nightWork && currentStatus !== 'off') {
+            if (comp.nightLimitLeft < 0)
+                a.push({ level: 'red', text: `Night work: working time is ${fmtHM(-comp.nightLimitLeft)} over the 10h limit (you worked between 00:00 and 04:00)` });
+            else if (comp.isWorkingNow && comp.nightLimitLeft <= HOUR)
+                a.push({ level: 'amber', text: `Night work: ${fmtHM(comp.nightLimitLeft)} working time left of the 10h limit` });
+        }
         return a;
-    }, [comp, currentStatus, now, settings.compensations]);
+    }, [comp, currentStatus, now, settings.compensations, settings.nightLimit]);
+    const gpsView = !settings.gpsEnabled ? { text: 'GPS off', on: false }
+        : NATIVE ? (!nativeInfo ? { text: 'GPS\u2026', on: false }
+            : !nativeInfo.location ? { text: 'No access', on: false }
+                : nativeInfo.gpsOn === false ? { text: 'Location off', on: false }
+                : nativeInfo.running ? { text: `${Math.round(nativeInfo.speedKmh || 0)} km/h`, on: true }
+                    : { text: 'GPS ready', on: false })
+            : gpsStatus === 'active' ? { text: `${speedKmh.toFixed(0)} km/h`, on: true }
+                : gpsStatus === 'denied' ? { text: 'No access', on: false }
+                    : gpsStatus === 'unsupported' ? { text: 'Unsupported', on: false } : { text: 'Waiting\u2026', on: false };
     if (!loaded) {
         return (React.createElement("div", { className: "min-h-screen flex items-center justify-center", style: { background: '#14171A' } },
             React.createElement("span", { className: "text-[#8A93A0] text-sm" }, "Loading your log\u2026")));
@@ -1811,18 +2012,24 @@ function App() {
             onAlt: () => commitSave(pendingEdit.alt),
             onConfirm: () => commitSave(pendingEdit.plan),
             onCancel: () => setPendingEdit(null) }),
+        askImport && React.createElement(ImportAsk, { imp: askImport, onYes: commitImport, onNo: () => setAskImport(null) }),
         React.createElement("div", { className: "px-4 pt-5 pb-3 flex items-center justify-between" },
             React.createElement("div", { className: "flex items-center gap-2" },
                 React.createElement(Truck, { size: 20, color: "#F5A623" }),
                 React.createElement("span", { className: "text-[#ECEEF0] tracking-wide", style: { fontFamily: "'Oswald',sans-serif", fontWeight: 600, fontSize: 18 } }, "HGV HOURS")),
             React.createElement("button", { onClick: () => saveSettings(Object.assign(Object.assign({}, settings), { gpsEnabled: !settings.gpsEnabled })), className: "flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-[#2A2F36]" },
-                settings.gpsEnabled ? React.createElement(MapPin, { size: 13, color: gpsStatus === 'active' ? '#3ECF6B' : '#F5A623' }) : React.createElement(MapPinOff, { size: 13, color: "#5B6470" }),
-                React.createElement("span", { className: "text-[10px] text-[#8A93A0]" }, !settings.gpsEnabled ? 'GPS off' : gpsStatus === 'active' ? `${speedKmh.toFixed(0)} km/h` : gpsStatus === 'denied' ? 'No access' : gpsStatus === 'unsupported' ? 'Unsupported' : 'Waiting…'))),
-        tab === 'dashboard' && (React.createElement(DashboardTab, { now: now, segments: segments, comp: comp, alerts: alerts, currentStatus: currentStatus, currentSegment: currentSegment, dialOffset: dialOffset, setDialOffset: setDialOffset, onSwitch: st => switchStatus(st, 'manual'), onEditEntry: setEditEntry, onAddEntry: addEntry, onFillGap: fillGap })),
+                settings.gpsEnabled ? React.createElement(MapPin, { size: 13, color: gpsView.on ? '#3ECF6B' : '#F5A623' }) : React.createElement(MapPinOff, { size: 13, color: "#5B6470" }),
+                React.createElement("span", { className: "text-[10px] text-[#8A93A0]" }, gpsView.text))),
+        tab === 'dashboard' && NATIVE && settings.gpsEnabled && nativeInfo && !nativeInfo.location && React.createElement(GpsAsk, {
+            canAsk: nativeInfo.canAsk !== false,
+            onAllow: () => { try { NATIVE.requestPermissions(); } catch (e) { } },
+            onSettings: () => { try { NATIVE.openSettings(); } catch (e) { } },
+            onNotNow: () => saveSettings(Object.assign({}, settings, { gpsEnabled: false })) }),
+        tab === 'dashboard' && (React.createElement(DashboardTab, { now: now, segments: segments, comp: comp, alerts: alerts, currentStatus: currentStatus, currentSegment: currentSegment, dialOffset: dialOffset, setDialOffset: setDialOffset, onSwitch: st => switchStatus(st, 'manual'), onEditEntry: setEditEntry, onAddEntry: addEntry, onFillGap: fillGap, nightLimitOn: settings.nightLimit !== false })),
         tab === 'week' && (React.createElement(WeekTab, { now: now, comp: comp, segments: segments, weekOffset: weekOffset, setWeekOffset: setWeekOffset, expandedDay: expandedDay, setExpandedDay: setExpandedDay, onEditEntry: setEditEntry, onAddEntry: addEntry, settings: settings, saveSettings: saveSettings })),
         tab === 'log' && (React.createElement(LogTab, { now: now, segments: segments, logOffset: logOffset, setLogOffset: setLogOffset, onEditEntry: setEditEntry, onAddEntry: addEntry, onFillGap: fillGap })),
         tab === 'rules' && React.createElement(RulesTab, null),
-        tab === 'settings' && React.createElement(SettingsTab, { settings: settings, saveSettings: saveSettings, segments: segments, setSegments: setSegments, onRestore: restoreBackup }),
+        tab === 'settings' && React.createElement(SettingsTab, { settings: settings, saveSettings: saveSettings, segments: segments, setSegments: setSegments, onRestore: restoreBackup, onImport: pickBackupFile }),
         toast && React.createElement("div", { className: "fixed top-2 left-1/2 -translate-x-1/2 flex items-center gap-2 bg-[#FF5A5A] text-white text-xs px-3 py-1.5 rounded-full z-50 max-w-[260px]" },
             React.createElement("span", null, toast),
             undoSnap && React.createElement("button", { onClick: () => {
@@ -1849,7 +2056,7 @@ function App() {
 /* ------------------------------------------------------------------ */
 /* Dashboard Tab                                                       */
 /* ------------------------------------------------------------------ */
-function DashboardTab({ now, comp, alerts, currentStatus, currentSegment, dialOffset, setDialOffset, onSwitch, segments, onEditEntry, onAddEntry, onFillGap }) {
+function DashboardTab({ now, comp, alerts, currentStatus, currentSegment, dialOffset, setDialOffset, onSwitch, segments, onEditEntry, onAddEntry, onFillGap, nightLimitOn }) {
     const meta = META[currentStatus];
     const Icon = meta.icon;
     const elapsed = currentSegment && !currentSegment.end ? now - new Date(currentSegment.start).getTime() : 0;
@@ -1921,7 +2128,11 @@ function DashboardTab({ now, comp, alerts, currentStatus, currentSegment, dialOf
         React.createElement("div", { className: "rounded-2xl p-4 mb-4", style: { background: '#1B1F24', border: '1px solid #2A2F36' } },
             React.createElement("div", { className: "flex items-center gap-2 mb-1" },
                 React.createElement(Icon, { size: 16, color: meta.color }),
-                React.createElement("span", { className: "text-xs text-[#8A93A0]" }, currentSegment ? `since ${fmtClock(currentSegment.start)}` : 'not clocked on')),
+                React.createElement("span", { className: "text-xs text-[#8A93A0]" }, currentSegment ? (() => {
+                    // switched off: since it was switched off, not since the last entry began
+                    const t = currentStatus === 'off' && currentSegment.end ? new Date(currentSegment.end).getTime() : new Date(currentSegment.start).getTime();
+                    return 'since ' + (dateKey(t) === dateKey(now) ? fmtClock(t) : fmtDateTime(t));
+                })() : 'not clocked on')),
             React.createElement("div", { className: "flex items-baseline justify-between" },
                 React.createElement("span", { style: { fontFamily: "'Oswald',sans-serif", fontWeight: 600, fontSize: 22, color: meta.color } }, meta.label),
                 currentSegment && !currentSegment.end && (React.createElement("span", { style: { fontFamily: "'JetBrains Mono',monospace", fontSize: 22, color: '#ECEEF0' } }, fmtHMS(elapsed)))),
@@ -2013,6 +2224,9 @@ function DashboardTab({ now, comp, alerts, currentStatus, currentSegment, dialOf
                             const restLimit = reducedLeft > 0 ? comp.latestFinishReduced : comp.latestFinishNormal;
                             if (restLimit)
                                 stops.push({ at: restLimit, why: reducedLeft > 0 ? 'daily rest (9h)' : 'daily rest (11h)' });
+                            // night work: working time left of the 10h, if you kept working without a break
+                            if (nightLimitOn && comp.nightWork && comp.isWorkingNow)
+                                stops.push({ at: now + Math.max(0, comp.nightLimitLeft), why: 'night work 10h working time' });
                             if (!stops.length)
                                 return null;
                             stops.sort((a, b) => a.at - b.at);
@@ -2068,8 +2282,8 @@ function DashboardTab({ now, comp, alerts, currentStatus, currentSegment, dialOf
 /* Week Tab                                                             */
 /* ------------------------------------------------------------------ */
 function WeekTab({ now, comp, segments, weekOffset, setWeekOffset, expandedDay, setExpandedDay, onEditEntry, onAddEntry, settings, saveSettings }) {
-    const base = fixedWeekStart(now) + weekOffset * 7 * DAY;
-    const days = comp.dutyDaySummaries.filter(d => d.start && d.start >= base && d.start < base + 7 * DAY);
+    const base = addDays(fixedWeekStart(now), weekOffset * 7), baseEnd = addDays(base, 7);
+    const days = comp.dutyDaySummaries.filter(d => d.start && d.start >= base && d.start < baseEnd);
     return (React.createElement("div", { className: "px-4" },
         React.createElement("div", { className: "flex items-center justify-between mb-4" },
             React.createElement("button", { onClick: () => setWeekOffset(o => o - 1), className: "p-1.5" },
@@ -2077,7 +2291,7 @@ function WeekTab({ now, comp, segments, weekOffset, setWeekOffset, expandedDay, 
             React.createElement("span", { className: "text-sm text-[#ECEEF0] font-medium" },
                 fmtDate(base),
                 " \u2013 ",
-                fmtDate(base + 6 * DAY)),
+                fmtDate(addDays(base, 6))),
             React.createElement("button", { onClick: () => setWeekOffset(o => Math.min(0, o + 1)), disabled: weekOffset === 0 },
                 React.createElement(ChevronRight, { size: 18, color: weekOffset === 0 ? '#3A4048' : '#8A93A0' }))),
         React.createElement("div", { className: "rounded-2xl p-4 mb-4", style: { background: '#1B1F24', border: '1px solid #2A2F36' } },
@@ -2209,6 +2423,9 @@ function RulesTab() {
             React.createElement("p", null, "Working time over 9h: at least 45 minutes' break in total."),
             React.createElement("p", null, "Each break part must be at least 15 minutes \u2014 anything shorter doesn't count towards the total."),
             React.createElement("p", null, "This runs alongside the EU driving break, not instead of it. Whichever falls due first is the one to obey; a single 45-minute break normally satisfies both.")),
+        React.createElement(RuleSection, { title: "Working Time \u2014 night work (reg 9)" },
+            React.createElement("p", null, "If you do any work between 00:00 and 04:00, your working time (driving + other work) must not go over 10 hours in that 24-hour period. Breaks and POA don't count."),
+            React.createElement("p", null, "A collective or workforce agreement can extend it. The app counts the 24 hours from the start of your shift \u2014 switch the limit off in Settings if an agreement covers you.")),
         React.createElement(RuleSection, { title: "Working Time \u2014 weekly limits" },
             React.createElement("p", null, "Average 48-hour working week over a 17-week reference period; 60 hours absolute max in any single week."),
             React.createElement("p", null, "Working time = driving + other work. It excludes breaks, POA and rest.")),
@@ -2227,8 +2444,8 @@ function RulesTab() {
 function LogTab({ now, segments, logOffset, setLogOffset, onEditEntry, onAddEntry, onFillGap }) {
     const base = new Date(now);
     base.setHours(0, 0, 0, 0);
-    const dayStart = base.getTime() + logOffset * DAY;
-    const dayEnd = dayStart + DAY;
+    const dayStart = addDays(base.getTime(), logOffset);
+    const dayEnd = addDays(dayStart, 1);
     const isToday = logOffset === 0;
     const rows = segments
         .map(s => Object.assign({}, s, { _start: new Date(s.start).getTime(),
@@ -2330,10 +2547,35 @@ function LogTab({ now, segments, logOffset, setLogOffset, onEditEntry, onAddEntr
         React.createElement("button", { onClick: () => onAddEntry('other_work', isToday ? Date.now() : dayStart + 9 * HOUR), className: "w-full mt-3 py-2.5 rounded-lg text-xs", style: { background: '#22262C', color: '#ECEEF0' } }, "+ Add entry to this day"),
         React.createElement("div", { className: "text-[10px] text-[#5B6470] mt-2" }, "Tap any row to change its times or status. This is your own record \u2014 your tachograph remains the legal one.")));
 }
-function SettingsTab({ settings, saveSettings, segments, setSegments, onRestore }) {
+function SettingsTab({ settings, saveSettings, segments, setSegments, onRestore, onImport }) {
     const [confirmReset, setConfirmReset] = useState(false);
     const [backups, setBackups] = useState(() => readBackups());
     const [askRestore, setAskRestore] = useState(null);
+    function saveText(name, mime, text) {
+        if (NATIVE && NATIVE.saveFile) {
+            NATIVE.saveFile(name, mime, text); // the phone asks where to save it
+            return;
+        }
+        const blob = new Blob([text], { type: mime });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = name;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+    }
+    /* Anything still running is saved as ending now: the file holds what was
+       logged up to the moment it was made. */
+    function exportBackup() {
+        const t = Date.now();
+        const segs = [...segments].map(stripTransient).map(x => x.end || new Date(x.start).getTime() > t ? x
+            : Object.assign({}, x, { end: new Date(t).toISOString() }));
+        const data = { app: 'hgvhours', version: 1, exported: new Date(t).toISOString(), segments: segs,
+            settings: { compensations: settings.compensations || {}, nightLimit: settings.nightLimit !== false } };
+        saveText(`hgv-hours-backup-${dateKey(t)}.json`, 'application/json', JSON.stringify(data));
+    }
     function exportCsv() {
         const rows = [['Status', 'Start', 'End', 'Duration', 'Source']];
         [...segments].sort((a, b) => new Date(a.start) - new Date(b.start)).forEach(s => {
@@ -2342,15 +2584,7 @@ function SettingsTab({ settings, saveSettings, segments, setSegments, onRestore 
             rows.push([((_a = META[s.status]) === null || _a === void 0 ? void 0 : _a.label) || s.status, s.start, s.end || '', fmtHM(dur), s.source]);
         });
         const csv = rows.map(r => r.map(c => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
-        const blob = new Blob([csv], { type: 'text/csv' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `hgv-hours-log-${dateKey(Date.now())}.csv`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
+        saveText(`hgv-hours-log-${dateKey(Date.now())}.csv`, 'text/csv', csv);
     }
     async function resetAll() {
         try {
@@ -2364,8 +2598,10 @@ function SettingsTab({ settings, saveSettings, segments, setSegments, onRestore 
             await storage.delete('settings', false);
         }
         catch (e) { }
+        for (const k of Object.keys(savedDays))
+            delete savedDays[k];
         setSegments([]);
-        saveSettings({ gpsEnabled: true, gpsThresholdMph: 3, compensations: {} });
+        saveSettings({ gpsEnabled: true, gpsThresholdMph: 3, compensations: {}, nightLimit: settings.nightLimit !== false });
         setConfirmReset(false);
     }
     const undoCard = React.createElement("div", { className: "rounded-2xl p-4 mb-4", style: { background: '#1B1F24', border: '1px solid #2A2F36' } },
@@ -2393,7 +2629,9 @@ function SettingsTab({ settings, saveSettings, segments, setSegments, onRestore 
                     React.createElement("div", { className: "text-xs text-[#5B6470] mt-0.5" }, "Logs Driving once you hold above the speed below for about 15 seconds, and switches back to Other work after roughly 90 seconds stopped. A brief slow-down in traffic changes nothing. It never clocks you on: while you are off duty or on a rest, GPS stays out of it.")),
                 React.createElement("button", { onClick: () => saveSettings(Object.assign(Object.assign({}, settings), { gpsEnabled: !settings.gpsEnabled })), className: "w-11 h-6 rounded-full shrink-0 ml-3 relative transition", style: { background: settings.gpsEnabled ? '#F5A623' : '#2A2F36' } },
                     React.createElement("span", { className: "absolute top-0.5 w-5 h-5 rounded-full bg-white transition-all", style: { left: settings.gpsEnabled ? 22 : 2 } }))),
-            React.createElement("p", { className: "text-xs text-[#5B6470] mt-3" }, "If it shows \u201CNo access\u201D, tap the icon left of the address bar \u2192 Permissions \u2192 Location \u2192 Allow, then reload. The manual buttons on the Now tab always work regardless. GPS only runs while the app is open on screen."),
+            React.createElement("p", { className: "text-xs text-[#5B6470] mt-3" }, NATIVE
+                ? "Works with the app closed too. While you are on Other work or Driving, an \u201CHGV Hours\u201D notification shows it is watching. If it shows \u201CNo access\u201D, go to Now and tap Allow location. The manual buttons always work regardless."
+                : "If it shows \u201CNo access\u201D, tap the icon left of the address bar \u2192 Permissions \u2192 Location \u2192 Allow, then reload. The manual buttons on the Now tab always work regardless. GPS only runs while the app is open on screen."),
             React.createElement("div", { className: "mt-4 pt-4 border-t border-[#22262C]", style: { opacity: settings.gpsEnabled ? 1 : 0.5 } },
                 !settings.gpsEnabled && React.createElement("p", { className: "text-[10px] text-[#5B6470] mb-2" }, "Turn on Auto-detect driving above to use this."),
                 React.createElement(React.Fragment, null,
@@ -2410,8 +2648,21 @@ function SettingsTab({ settings, saveSettings, segments, setSegments, onRestore 
                     })),
                     React.createElement("div", { className: "text-[10px] text-[#5B6470] mt-2" }, "Takes effect immediately \u2014 no reload needed. Anything already logged is unaffected.")))),
         React.createElement("div", { className: "rounded-2xl p-4 mb-4", style: { background: '#1B1F24', border: '1px solid #2A2F36' } },
+            React.createElement("h3", { className: "text-xs uppercase tracking-wide text-[#8A93A0] mb-3" }, "Night work"),
+            React.createElement("div", { className: "flex items-center justify-between" },
+                React.createElement("div", null,
+                    React.createElement("div", { className: "text-sm text-[#ECEEF0]" }, "10-hour limit"),
+                    React.createElement("div", { className: "text-xs text-[#5B6470] mt-0.5" }, "If you work any time between 00:00 and 04:00, your working time (driving + other work) must not go over 10 hours in that 24 hours. Switch this off only if a workforce or collective agreement extends it for you.")),
+                React.createElement("button", { onClick: () => saveSettings(Object.assign(Object.assign({}, settings), { nightLimit: settings.nightLimit === false })), "aria-label": "Night work 10-hour limit", className: "w-11 h-6 rounded-full shrink-0 ml-3 relative transition", style: { background: settings.nightLimit !== false ? '#F5A623' : '#2A2F36' } },
+                    React.createElement("span", { className: "absolute top-0.5 w-5 h-5 rounded-full bg-white transition-all", style: { left: settings.nightLimit !== false ? 22 : 2 } })))),
+        React.createElement("div", { className: "rounded-2xl p-4 mb-4", style: { background: '#1B1F24', border: '1px solid #2A2F36' } },
             React.createElement("h3", { className: "text-xs uppercase tracking-wide text-[#8A93A0] mb-3" }, "Your data"),
-            React.createElement("p", { className: "text-xs text-[#5B6470] mb-3" }, "Stored privately on your account for this app only \u2014 not shared with anyone else."),
+            React.createElement("p", { className: "text-xs text-[#5B6470] mb-3" }, "Kept only on this phone \u2014 never sent anywhere. Use a backup file to move your log to another phone, or from the website into the Android app."),
+            React.createElement("button", { onClick: exportBackup, className: "w-full flex items-center justify-center gap-2 py-2.5 rounded-xl mb-2", style: { background: '#22262C', color: '#ECEEF0' } },
+                React.createElement(Download, { size: 15 }),
+                " Save a backup file"),
+            React.createElement("button", { onClick: () => onImport && onImport(), className: "w-full flex items-center justify-center gap-2 py-2.5 rounded-xl mb-2", style: { background: '#22262C', color: '#ECEEF0' } },
+                " Add entries from a backup file"),
             React.createElement("button", { onClick: exportCsv, className: "w-full flex items-center justify-center gap-2 py-2.5 rounded-xl mb-2", style: { background: '#22262C', color: '#ECEEF0' } },
                 React.createElement(Download, { size: 15 }),
                 " Export full log as CSV"),

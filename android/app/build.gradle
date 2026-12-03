@@ -1,0 +1,47 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Each build on GitHub gets the next number, so a new app installs over the old one.
+def buildNumber = (project.findProperty('vc') ?: '1').toString().toInteger()
+
+android {
+    namespace = 'io.github.raimucka1.hgvhours'
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = 'io.github.raimucka1.hgvhours'
+        minSdk = 26
+        targetSdk = 36
+        versionCode = buildNumber
+        versionName = "1.0.${buildNumber}"
+    }
+
+    signingConfigs {
+        release {
+            // the key file is locked with a password kept in the GitHub secret HGV_KEY_PASSWORD
+            storeFile = file('../signing/hgvhours-release.p12')
+            storeType = 'pkcs12'
+            storePassword = System.getenv('HGV_KEY_PASSWORD') ?: ''
+            keyAlias = 'hgvhours'
+            keyPassword = System.getenv('HGV_KEY_PASSWORD') ?: ''
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled = false
+            signingConfig = signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
+    }
+}

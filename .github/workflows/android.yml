@@ -1,0 +1,63 @@
+# Builds the HGV Hours Android app on GitHub's computers (no PC needed) and puts
+# it on the Releases page. Runs by itself whenever index.html or the app changes.
+name: Android app
+
+on:
+  push:
+    branches: [main, android]
+    paths:
+      - 'index.html'
+      - 'android/**'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v5
+
+      - name: Check the signing password is set up
+        env:
+          HGV_KEY_PASSWORD: ${{ secrets.HGV_KEY_PASSWORD }}
+        run: |
+          if [ -z "$HGV_KEY_PASSWORD" ]; then
+            echo "::error::The secret HGV_KEY_PASSWORD is missing. Add it under Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+
+      - name: Put the app page into the Android app
+        run: |
+          mkdir -p android/app/src/main/assets
+          cp index.html android/app/src/main/assets/index.html
+          # React comes with the app, so it works with no signal from the very first start
+          curl -fsSL https://unpkg.com/react@18.3.1/umd/react.production.min.js -o android/app/src/main/assets/react.production.min.js
+          curl -fsSL https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js -o android/app/src/main/assets/react-dom.production.min.js
+
+      - name: Get Gradle
+        run: |
+          curl -fsSL https://services.gradle.org/distributions/gradle-8.13-bin.zip -o /tmp/gradle.zip
+          unzip -q /tmp/gradle.zip -d /tmp
+
+      - name: Build the app
+        working-directory: android
+        env:
+          HGV_KEY_PASSWORD: ${{ secrets.HGV_KEY_PASSWORD }}
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          /tmp/gradle-8.13/bin/gradle --no-daemon --stacktrace -Pvc=${{ github.run_number }} assembleRelease bundleRelease
+
+      - name: Put it on the Releases page
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp android/app/build/outputs/apk/release/app-release.apk HGV-Hours.apk
+          cp android/app/build/outputs/bundle/release/app-release.aab HGV-Hours.aab
+          gh release create "v1.0.${{ github.run_number }}" HGV-Hours.apk HGV-Hours.aab \
+            --target "${{ github.sha }}" \
+            --title "HGV Hours 1.0.${{ github.run_number }}" \
+            --notes "Install HGV-Hours.apk on your phone. (HGV-Hours.aab is the file Google Play needs later.)"

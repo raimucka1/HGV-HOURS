@@ -911,7 +911,8 @@ function computeCompliance(rawSegments, now) {
     const gaps = [];
     for (let i = 1; i < withEnd.length; i++) {
         const from = withEnd[i - 1]._end, to = withEnd[i]._start;
-        if (to - from >= 60 * 1000 && to > dayFloor)
+        // 9h+ with nothing logged is a switch off, not a forgotten button
+        if (to - from >= 60 * 1000 && to - from < RULES.dailyRestReducedMin && to > dayFloor)
             gaps.push({ start: Math.max(from, dayFloor), end: to, dur: to - Math.max(from, dayFloor),
                 prevStatus: withEnd[i - 1].status });
     }
@@ -997,6 +998,13 @@ function computeCompliance(rawSegments, now) {
     const dutyDays = [];
     let bucket = { segs: [] };
     for (const s of withEnd) {
+        /* 9h or more with nothing logged (switched off) also ends the shift:
+           the next status you tap starts a new one */
+        const last = bucket.segs[bucket.segs.length - 1];
+        if (last && s._start - last._end >= RULES.dailyRestReducedMin) {
+            dutyDays.push(bucket);
+            bucket = { segs: [] };
+        }
         bucket.segs.push(s);
         if (boundaryIds.has(s.id)) {
             bucket.restAfter = s;

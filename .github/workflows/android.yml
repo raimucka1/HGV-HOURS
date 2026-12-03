@@ -22,13 +22,11 @@ jobs:
         uses: actions/checkout@v5
 
       - name: Check the signing password is set up
+        id: key
         env:
           HGV_KEY_PASSWORD: ${{ secrets.HGV_KEY_PASSWORD }}
         run: |
-          if [ -z "$HGV_KEY_PASSWORD" ]; then
-            echo "::error::The secret HGV_KEY_PASSWORD is missing. Add it under Settings > Secrets and variables > Actions."
-            exit 1
-          fi
+          if [ -n "$HGV_KEY_PASSWORD" ]; then echo "ok=true" >> "$GITHUB_OUTPUT"; else echo "ok=false" >> "$GITHUB_OUTPUT"; fi
 
       - name: Put the app page into the Android app
         run: |
@@ -44,6 +42,7 @@ jobs:
           unzip -q /tmp/gradle.zip -d /tmp
 
       - name: Build the app
+        if: steps.key.outputs.ok == 'true'
         working-directory: android
         env:
           HGV_KEY_PASSWORD: ${{ secrets.HGV_KEY_PASSWORD }}
@@ -51,7 +50,18 @@ jobs:
           export JAVA_HOME="$JAVA_HOME_17_X64"
           /tmp/gradle-8.13/bin/gradle --no-daemon --stacktrace -Pvc=${{ github.run_number }} assembleRelease bundleRelease
 
+      # No password yet: still check that everything builds, but publish nothing.
+      - name: Test build only (no signing password yet)
+        if: steps.key.outputs.ok != 'true'
+        working-directory: android
+        run: |
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          /tmp/gradle-8.13/bin/gradle --no-daemon --stacktrace -Pvc=${{ github.run_number }} assembleDebug
+          echo "::error::The build works, but the secret HGV_KEY_PASSWORD is missing, so nothing was published. Add it under Settings > Secrets and variables > Actions."
+          exit 1
+
       - name: Put it on the Releases page
+        if: steps.key.outputs.ok == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

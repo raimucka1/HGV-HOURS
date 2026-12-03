@@ -2246,11 +2246,19 @@ function LogTab({ now, segments, logOffset, setLogOffset, onEditEntry, onAddEntr
     const GAP_MIN = 60 * 1000;
     const withGaps = [];
     let gapTotal = 0;
+    /* Time switched off is not shown as unlogged: nothing logged after it yet,
+       or 9h+ with nothing logged. Same rule as the Now screen. */
+    const live = segments.filter(x => new Date(x.start).getTime() <= now)
+        .map(x => ({ s: new Date(x.start).getTime(), e: x.end ? new Date(x.end).getTime() : now }));
+    const lastEndBefore = t => { let m = null; live.forEach(x => { if (x.s < t && (m == null || x.e > m)) m = x.e; }); return m; };
+    const firstStartAfter = t => { let m = null; live.forEach(x => { if (x.s >= t && (m == null || x.s < m)) m = x.s; }); return m; };
+    const switchedOff = (gs, ge) => gs == null || ge == null || ge - gs >= RULES.dailyRestReducedMin;
     rows.forEach((s, i) => {
         const prevRow = rows[i - 1];
         const from = prevRow ? Math.min(prevRow._end, dayEnd) : dayStart;
         const to = Math.min(Math.max(s._start, dayStart), now);
-        if (!s._booked && to - from >= GAP_MIN) {
+        const realFrom = prevRow ? prevRow._end : lastEndBefore(s._start);
+        if (!s._booked && to - from >= GAP_MIN && !switchedOff(realFrom, s._start)) {
             gapTotal += to - from;
             withGaps.push({ _gap: true, id: 'gap' + i, _start: from, _end: to, prevStatus: prevRow ? prevRow.status : null });
         }
@@ -2259,7 +2267,7 @@ function LogTab({ now, segments, logOffset, setLogOffset, onEditEntry, onAddEntr
     const lastRow = rows[rows.length - 1];
     if (lastRow && !lastRow._open && !lastRow._booked) {
         const tail = Math.min(isToday ? now : dayEnd, dayEnd) - Math.min(lastRow._end, dayEnd);
-        if (tail >= GAP_MIN) {
+        if (tail >= GAP_MIN && !switchedOff(lastRow._end, firstStartAfter(lastRow._end))) {
             gapTotal += tail;
             withGaps.push({ _gap: true, id: 'gapEnd', _start: lastRow._end, _end: Math.min(isToday ? now : dayEnd, dayEnd), prevStatus: lastRow.status });
         }

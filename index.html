@@ -963,7 +963,16 @@ function computeCompliance(rawSegments, now) {
     });
     const qualifyingWR = weeklyRestSegs.filter(w => w.dur >= RULES.weeklyRestReducedMin);
     const lastWR = qualifyingWR.length ? qualifyingWR[qualifyingWR.length - 1] : null;
-    const lastWeeklyRestEnd = lastWR ? lastWR.seg._end : null;
+    let lastWeeklyRestEnd = lastWR ? lastWR.seg._end : null;
+    /* 45h or more switched off (nothing logged) restarts the weekly count, the
+       same as a logged weekly rest, unless you log a weekly rest yourself */
+    for (let i = 1; i <= withEnd.length; i++) {
+        const prev = withEnd[i - 1];
+        const offFrom = prev.end ? prev._end : null;
+        const offTo = i < withEnd.length ? withEnd[i]._start : now;
+        if (offFrom != null && offTo - offFrom >= RULES.weeklyRestNormal && (lastWeeklyRestEnd == null || offTo > lastWeeklyRestEnd))
+            lastWeeklyRestEnd = offTo;
+    }
     const weeklyRestDeadline = lastWeeklyRestEnd != null ? lastWeeklyRestEnd + RULES.weeklyRestDeadline : null;
     let backToBackReduced = false;
     for (let i = 1; i < qualifyingWR.length; i++)

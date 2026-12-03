@@ -148,7 +148,6 @@ public class MainActivity extends Activity {
     }
 
     private void askPermissions() {
-        DriveService.prefs(this).edit().putBoolean("asked", true).apply();
         List<String> want = new ArrayList<>();
         want.add(Manifest.permission.ACCESS_FINE_LOCATION);
         want.add(Manifest.permission.ACCESS_COARSE_LOCATION);
@@ -159,6 +158,8 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        // noted only once answered, so the card doesn't say "Open settings" while the question is still showing
+        DriveService.prefs(this).edit().putBoolean("asked", true).apply();
         pageChanged();
     }
 

@@ -1950,7 +1950,8 @@ function DashboardTab({ now, comp, alerts, currentStatus, currentSegment, dialOf
                 React.createElement("span", { className: "w-2 h-2 rounded-full", style: { background: META[st].color } }),
                 React.createElement("span", { className: "text-[10px] text-[#8A93A0]" }, META[st].short)))))),
         React.createElement("div", { className: "rounded-2xl p-4 mb-4", style: { background: '#1B1F24', border: '1px solid #2A2F36' } },
-            comp.dutyStart && (React.createElement("div", { className: "pb-3 mb-3 border-b border-[#22262C]" },
+            /* switched off: no shift running, so no shift times or finish deadlines */
+            comp.dutyStart && currentStatus !== 'off' && (React.createElement("div", { className: "pb-3 mb-3 border-b border-[#22262C]" },
                 React.createElement("div", { className: "flex items-baseline justify-between" },
                     React.createElement("span", { className: "text-xs text-[#8A93A0]" },
                         comp.onRest ? 'Shift length' : 'Shift so far',

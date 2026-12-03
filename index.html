@@ -915,11 +915,7 @@ function computeCompliance(rawSegments, now) {
             gaps.push({ start: Math.max(from, dayFloor), end: to, dur: to - Math.max(from, dayFloor),
                 prevStatus: withEnd[i - 1].status });
     }
-    const lastLogged = withEnd.length ? withEnd[withEnd.length - 1] : null;
-    if (lastLogged && lastLogged.end && now - lastLogged._end >= 60 * 1000 && now > dayFloor) {
-        const from = Math.max(lastLogged._end, dayFloor);
-        gaps.push({ start: from, end: now, dur: now - from, open: true, prevStatus: lastLogged.status });
-    }
+    /* Time after a switch off is not a gap: the app was told to stop logging. */
     const gapTotal = gaps.reduce((a, g) => a + g.dur, 0);
     const firstGap = gaps.length ? gaps[0] : null;
     // classify daily rests (with split-rest pairing)
@@ -1768,7 +1764,8 @@ function App() {
             a.push({ level: 'red', text: `This + last week's driving is over the 90h fortnightly limit` });
         if (comp.reducedDailyCount > RULES.maxReducedDailyRestsPerCycle)
             a.push({ level: 'red', text: `More than 3 reduced daily rests since your last weekly rest` });
-        if (comp.weeklyRestNotStarted)
+        // switched off: the app is not logging, so it cannot say a rest is overdue
+        if (comp.weeklyRestNotStarted && currentStatus !== 'off')
             a.push({ level: 'red', text: `Weekly rest overdue \u2014 should've started by ${fmtDateTime(comp.weeklyRestDeadline)}` });
         else if (comp.weeklyRestStartedLate)
             a.push({ level: 'red', text: `Weekly rest started late \u2014 began ${fmtDateTime(comp.nextWeeklyRestStart)}, deadline was ${fmtDateTime(comp.weeklyRestDeadline)}` });
@@ -1804,7 +1801,7 @@ function App() {
             React.createElement("button", { onClick: () => saveSettings(Object.assign(Object.assign({}, settings), { gpsEnabled: !settings.gpsEnabled })), className: "flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-[#2A2F36]" },
                 settings.gpsEnabled ? React.createElement(MapPin, { size: 13, color: gpsStatus === 'active' ? '#3ECF6B' : '#F5A623' }) : React.createElement(MapPinOff, { size: 13, color: "#5B6470" }),
                 React.createElement("span", { className: "text-[10px] text-[#8A93A0]" }, !settings.gpsEnabled ? 'GPS off' : gpsStatus === 'active' ? `${speedKmh.toFixed(0)} km/h` : gpsStatus === 'denied' ? 'No access' : gpsStatus === 'unsupported' ? 'Unsupported' : 'Waiting…'))),
-        tab === 'dashboard' && (React.createElement(DashboardTab, { now: now, segments: segments, comp: comp, alerts: alerts, currentStatus: currentStatus, currentSegment: currentSegment, dialOffset: dialOffset, setDialOffset: setDialOffset, onSwitch: st => switchStatus(st, 'manual'), onEditEntry: setEditEntry, onAddEntry: addEntry })),
+        tab === 'dashboard' && (React.createElement(DashboardTab, { now: now, segments: segments, comp: comp, alerts: alerts, currentStatus: currentStatus, currentSegment: currentSegment, dialOffset: dialOffset, setDialOffset: setDialOffset, onSwitch: st => switchStatus(st, 'manual'), onEditEntry: setEditEntry, onAddEntry: addEntry, onFillGap: fillGap })),
         tab === 'week' && (React.createElement(WeekTab, { now: now, comp: comp, segments: segments, weekOffset: weekOffset, setWeekOffset: setWeekOffset, expandedDay: expandedDay, setExpandedDay: setExpandedDay, onEditEntry: setEditEntry, onAddEntry: addEntry, settings: settings, saveSettings: saveSettings })),
         tab === 'log' && (React.createElement(LogTab, { now: now, segments: segments, logOffset: logOffset, setLogOffset: setLogOffset, onEditEntry: setEditEntry, onAddEntry: addEntry, onFillGap: fillGap })),
         tab === 'rules' && React.createElement(RulesTab, null),
